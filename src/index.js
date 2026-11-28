@@ -3,6 +3,8 @@
  * Repository: https://github.com/cbrothers/cloudflare-edge-honeypot
  */
 
+import { clearEmailBans } from './email-trap.js';
+
 export const BAN_TTL_MS = 24 * 60 * 60 * 1000;
 export const BAN_TTL_SECONDS = 24 * 60 * 60;
 export const DEFAULT_OVERRIDE_COOKIE_NAME = '__studio_override';
@@ -37,6 +39,7 @@ export function clearBannedIps() {
     notBannedIps.clear();
     cachedCustomRules = null;
     cachedCustomRulesUntil = 0;
+    clearEmailBans();
 }
 
 export function normalizeRuleList(list) {
@@ -1095,3 +1098,39 @@ export function createEdgeHoneypotMiddleware({
 
     return { onRequest, finalizeResponse };
 }
+
+export {
+    DEFAULT_AI_CONFIDENCE_THRESHOLD,
+    DEFAULT_AI_MIN_MESSAGE_LENGTH,
+    DEFAULT_AI_MODEL,
+    DEFAULT_AI_TIMEOUT_MS,
+    DEFAULT_EMAIL_TRAP_THRESHOLD,
+    DEFAULT_MIN_SUBMIT_MS,
+    DOMAIN_BAN_KV_PREFIX,
+    EMAIL_BAN_KV_PREFIX,
+    EMAIL_TRAP_KV_PREFIX,
+    EMAIL_TRAP_TTL_SECONDS,
+    FREE_EMAIL_PROVIDERS,
+    SOLICITATION_PATTERNS,
+    banEmailAddress,
+    banEmailDomain,
+    bannedDomains,
+    bannedEmails,
+    checkEmailOrDomainBan,
+    classifyInquiryWithAi,
+    classifyPhoneQuality,
+    clearEmailBans,
+    countTopicKeywordMatches,
+    deleteTrappedEmail,
+    evaluateEmailHeuristics,
+    evaluateEmailTrap,
+    extractEmailDomain,
+    extractMessageEntities,
+    isFreeOrSharedEmailDomain,
+    isPlaceholderPhone,
+    listEmailAndDomainBans,
+    listTrappedEmails,
+    logTrappedEmail,
+    normalizeEmailAddress,
+    unbanEmailOrDomain
+} from './email-trap.js';

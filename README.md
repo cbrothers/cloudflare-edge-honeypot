@@ -463,6 +463,48 @@ Everything is a named export of [src/index.js](src/index.js).
 | `isNonProductionHost(hostname, productionHostnames)` | `true` if the hostname is not in the list. |
 | `injectStageNoIndexHtml(html, { isNonProd })` | Inserts the robots meta tag. Returns `{ html, modified }`. |
 
+### Email Trap
+
+| Export | Description |
+|:--|:--|
+| `evaluateEmailTrap({ request, url, env, submission, options, now })` | Runs heuristics plus optional Workers AI topic classification, silently drops spam, bans the sender IP in memory + KV (unless owner-exempt), and logs a 7-day audit record. |
+| `evaluateEmailHeuristics(submission, options)` | Deterministic rule scorer for `botcheck`, fast submission timing, placeholder phones, commercial solicitation phrases, external domains/URLs, and missing domain keywords. |
+| `classifyInquiryWithAi(submission, options, env)` | Calls Cloudflare Workers AI (`env.AI.run`) with JSON Schema mode (`@cf/meta/llama-3.1-8b-instruct`) to classify `on_topic`, `solicitation`, or `off_topic`. Fails open on timeout or missing binding. |
+| `logTrappedEmail(record, env, now)` | Persists a trapped inquiry under `email_trap:<timestamp>_<rand>` in `SECURITY_BANS` KV for 7 days. |
+| `listTrappedEmails(env, limit)` | Lists trapped inquiry audit records from `SECURITY_BANS` KV, newest first. |
+| `deleteTrappedEmail(key, env)` | Deletes a trapped inquiry record by `email_trap:*` key. |
+| `banEmailAddress(email, env, meta, now, ttlSeconds)` | Persists an exact sender block under `email_ban:<email>` in `SECURITY_BANS` KV (persistent by default). |
+| `banEmailDomain(domainOrEmail, env, meta, now, options)` | Persists a full sender domain block under `domain_ban:<domain>`, skipping `FREE_EMAIL_PROVIDERS`, `.edu`/`.gov`/`.mil`, and `siteDomain` unless `force: true`. |
+| `unbanEmailOrDomain(keyOrValue, env)` | Removes an `email_ban:*` or `domain_ban:*` block from memory and KV. |
+| `checkEmailOrDomainBan(email, env, now)` | Checks memory then KV for an active exact email or domain block. |
+| `listEmailAndDomainBans(env, limit)` | Lists active `email_ban:*` and `domain_ban:*` blocks from KV. |
+| `isFreeOrSharedEmailDomain(domain, siteDomain)` | Returns `true` for shared consumer/ISP providers, academic/gov TLDs, and the site's own domain. |
+
+#### Email Trap Usage
+
+Bind Workers AI in `wrangler.jsonc` (`"ai": { "binding": "AI" }`) alongside `SECURITY_BANS`, then call `evaluateEmailTrap` in your form handler before sending email:
+
+```javascript
+import { evaluateEmailTrap } from './honeypot/src/index.js';
+
+const trap = await evaluateEmailTrap({
+    request,
+    env,
+    submission: { name, email, phone, subject, interest, message, startedAt },
+    options: {
+        siteName: 'Example Business',
+        siteDomain: 'example.com',
+        topicDescription: 'Customer inquiries about our services.',
+        topicKeywords: ['service', 'appointment', 'booking']
+    }
+});
+if (trap.trapped) {
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+}
+```
+
+Trapped records appear in the `cf-hp-stats` dashboard under **Trapped Email Inquiries (7-Day KV Audit Log)**, which includes a live heuristic tester (`POST /api/email-traps/test`) and dismiss button (`POST /api/email-traps/delete`).
+
 ---
 
 ## Operations

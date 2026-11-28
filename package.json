@@ -4,11 +4,12 @@
   "description": "Shared Cloudflare Workers and Pages edge honeypot, scanner trap, 24-hour KV IP ban, and staging noindex middleware.",
   "main": "src/index.js",
   "exports": {
-    ".": "./src/index.js"
+    ".": "./src/index.js",
+    "./email-trap": "./src/email-trap.js"
   },
   "type": "module",
   "scripts": {
-    "test": "node --test tests/honeypot.test.js",
+    "test": "node --test tests/honeypot.test.js tests/email-trap.test.js",
     "stats": "node scripts/honeypot-stats.mjs"
   },
   "repository": {

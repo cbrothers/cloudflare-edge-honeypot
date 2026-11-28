@@ -13,9 +13,17 @@ import {
   BAN_TTL_SECONDS,
   SCANNER_SEGMENTS,
   WEAK_SCANNER_SEGMENTS,
+  banEmailAddress,
+  banEmailDomain,
   classifyScannerPath,
+  deleteTrappedEmail,
+  evaluateEmailHeuristics,
   getCustomRules,
-  saveCustomRules
+  isFreeOrSharedEmailDomain,
+  listEmailAndDomainBans,
+  listTrappedEmails,
+  saveCustomRules,
+  unbanEmailOrDomain
 } from '../src/index.js';
 
 let cachedZoneStats = {
@@ -881,6 +889,11 @@ function renderDashboardHtml() {
         <div class="kpi-val" id="kpi-active-bans" style="color:var(--accent);">--</div>
         <div class="kpi-sub" id="kpi-rules-count">-- configured rules</div>
       </div>
+      <div class="kpi">
+        <div class="kpi-label">Trapped Email Spam (7d KV)</div>
+        <div class="kpi-val" id="kpi-email-traps" style="color:#fda4af;">--</div>
+        <div class="kpi-sub" id="kpi-email-traps-sub">0 heuristics | 0 AI | 0 botcheck</div>
+      </div>
     </section>
 
     <!-- All Traffic Summary & Return Code Breakdown -->
@@ -1150,6 +1163,78 @@ function renderDashboardHtml() {
         </div>
       </div>
     </section>
+
+    <!-- Blocked Sender Emails & Domains (Persistent Cross-Site KV) -->
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Blocked Sender Emails &amp; Domains (Persistent Cross-Site KV)</h2>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:0.15rem;">
+            Exact email addresses and non-consumer sender domains auto-banned by the email trap or blocked manually. Shared providers (e.g. gmail.com, outlook.com) are protected against domain-wide blocking.
+          </div>
+        </div>
+        <div style="display:flex;gap:0.45rem;align-items:center;flex-wrap:wrap;">
+          <span id="manual-email-ban-status" style="font-size:0.78rem;color:var(--muted);"></span>
+          <input type="text" id="manual-email-ban-input" placeholder="touristcraft.com or spam@domain.com" style="width:240px;padding:0.35rem 0.6rem;">
+          <button id="manual-email-ban-btn" class="danger">Block Email / Domain</button>
+        </div>
+      </div>
+      <div class="table-wrap" style="max-height: 340px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Blocked Value</th>
+              <th>Source</th>
+              <th>Reason</th>
+              <th>Target Host</th>
+              <th>Blocked At</th>
+              <th style="text-align:right;">Action</th>
+            </tr>
+          </thead>
+          <tbody id="email-bans-tbody">
+            <tr><td colspan="7" style="color:var(--muted);">Loading blocked emails and domains...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Trapped Email Inquiries (7-Day KV Audit Log) -->
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Trapped Email Inquiries (7-Day KV Audit Log)</h2>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:0.15rem;">
+            Contact form submissions caught by heuristics, Workers AI topic check, or botcheck before emailing. Records expire automatically after 7 days.
+          </div>
+        </div>
+      </div>
+      <div class="table-wrap" style="max-height: 420px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Source IP &amp; Geo</th>
+              <th>Host</th>
+              <th>Sender &amp; Phone</th>
+              <th>Detection &amp; Reasons</th>
+              <th>Message Snippet</th>
+              <th style="text-align:right;">Action</th>
+            </tr>
+          </thead>
+          <tbody id="trapped-emails-tbody">
+            <tr><td colspan="7" style="color:var(--muted);">Loading trapped email audit log...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="tester-box">
+        <span style="font-size:0.8rem;color:var(--muted);font-weight:600;">Live Email Heuristic Tester:</span>
+        <input type="text" id="test-email-phone" placeholder="Phone (e.g. 1000000000)" style="width:180px;">
+        <input type="text" id="test-email-msg" placeholder="Paste inquiry message text to test..." style="flex:1;min-width:260px;">
+        <button id="test-email-btn">Test Inquiry</button>
+        <span id="test-email-result" class="mono"></span>
+      </div>
+    </section>
   </main>
 
   <script>
@@ -1252,6 +1337,20 @@ function renderDashboardHtml() {
       document.getElementById('kpi-active-bans').textContent = currentData.activeBans.length.toLocaleString();
       document.getElementById('kpi-rules-count').textContent =
         currentData.rulesCount.strongSegments + ' built-in + ' + customCount + ' KV overrides';
+
+      const trappedEmails = currentData.trappedEmails || [];
+      const emailAndDomainBans = currentData.emailAndDomainBans || [];
+      let cntHeur = 0;
+      let cntAi = 0;
+      let cntBot = 0;
+      for (const item of trappedEmails) {
+        if (item.source === 'ai') cntAi++;
+        else if (item.source === 'botcheck') cntBot++;
+        else cntHeur++;
+      }
+      document.getElementById('kpi-email-traps').textContent = trappedEmails.length.toLocaleString();
+      document.getElementById('kpi-email-traps-sub').textContent =
+        cntHeur + ' heuristics | ' + cntAi + ' AI | ' + cntBot + ' botcheck | ' + emailAndDomainBans.length + ' blocked senders';
 
       const tel = currentData.telemetry;
       const st = tel.statusTotals || { s2xx: 0, s3xx: 0, s403: 0, s404: 0, s4xxOther: 0, s5xx: 0, byCode: [] };
@@ -1506,6 +1605,88 @@ function renderDashboardHtml() {
           </div>\`;
         })
         .join('');
+
+      // 6. Blocked Sender Emails & Domains
+      const filteredEmailBans = emailAndDomainBans.filter((item) => {
+        if (!filter) return true;
+        return (
+          (item.value || '').toLowerCase().includes(filter) ||
+          (item.type || '').toLowerCase().includes(filter) ||
+          (item.reason || '').toLowerCase().includes(filter) ||
+          (item.host || '').toLowerCase().includes(filter) ||
+          (item.source || '').toLowerCase().includes(filter)
+        );
+      });
+      const emailBansTbody = document.getElementById('email-bans-tbody');
+      if (filteredEmailBans.length === 0) {
+        emailBansTbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">No matching blocked emails or domains.</td></tr>';
+      } else {
+        emailBansTbody.innerHTML = filteredEmailBans
+          .map((item) => {
+            const typeClass = item.type === 'domain' ? 'pill-strong' : 'pill-weak';
+            const whenStr = item.bannedAt ? new Date(item.bannedAt).toLocaleString() : '--';
+            return '<tr>' +
+              '<td><span class="pill ' + typeClass + '">' + escapeHtml(String(item.type || 'email').toUpperCase()) + '</span></td>' +
+              '<td class="mono" style="font-weight:700;">' + escapeHtml(item.value || '--') + '</td>' +
+              '<td class="mono" style="color:var(--muted);">' + escapeHtml(item.source || '--') + '</td>' +
+              '<td style="font-size:0.78rem;color:var(--text);">' + escapeHtml(item.reason || '--') + '</td>' +
+              '<td class="mono" style="color:var(--muted);">' + escapeHtml(item.host || '--') + '</td>' +
+              '<td class="mono" style="color:var(--muted);white-space:nowrap;">' + escapeHtml(whenStr) + '</td>' +
+              '<td style="text-align:right;"><button class="danger" data-unban-email="' + escapeHtml(item.key || '') + '">Unblock</button></td>' +
+              '</tr>';
+          })
+          .join('');
+      }
+
+      // 7. Trapped Email Inquiries
+      const filteredEmails = trappedEmails.filter((item) => {
+        if (!filter) return true;
+        return (
+          (item.name || '').toLowerCase().includes(filter) ||
+          (item.email || '').toLowerCase().includes(filter) ||
+          (item.phone || '').toLowerCase().includes(filter) ||
+          (item.ip || '').toLowerCase().includes(filter) ||
+          (item.host || '').toLowerCase().includes(filter) ||
+          (item.country || '').toLowerCase().includes(filter) ||
+          (item.messageSnippet || '').toLowerCase().includes(filter) ||
+          (item.reasons || []).join(' ').toLowerCase().includes(filter)
+        );
+      });
+      const emailTbody = document.getElementById('trapped-emails-tbody');
+      if (filteredEmails.length === 0) {
+        emailTbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">No matching trapped email inquiries in KV.</td></tr>';
+      } else {
+        emailTbody.innerHTML = filteredEmails
+          .map((item) => {
+            const whenStr = item.timestamp ? new Date(item.timestamp).toLocaleString() : '--';
+            const geoStr = [item.country, item.city].filter(Boolean).join(' / ') || '--';
+            const senderParts = [item.name, item.email, item.phone].filter(Boolean);
+            const sigClass =
+              item.source === 'ai'
+                ? 'pill-5xx'
+                : item.source === 'botcheck'
+                ? 'pill-weak'
+                : 'pill-strong';
+            const aiNote = item.aiVerdict && item.aiVerdict.reason ? ' (' + item.aiVerdict.reason + ')' : '';
+            const banTags = [
+              item.bannedEmail ? 'email:' + item.bannedEmail : '',
+              item.bannedDomain ? 'domain:' + item.bannedDomain : ''
+            ]
+              .filter(Boolean)
+              .join(' | ');
+            const reasonStr = (item.reasons || []).join(', ') + aiNote + (banTags ? ' [' + banTags + ']' : '');
+            return '<tr>' +
+              '<td class="mono" style="color:var(--muted);white-space:nowrap;">' + escapeHtml(whenStr) + '</td>' +
+              '<td class="mono">' + escapeHtml(item.ip || '--') + '<div style="color:var(--muted);font-size:0.72rem;">' + escapeHtml(geoStr) + '</div></td>' +
+              '<td class="mono" style="color:var(--muted);">' + escapeHtml(item.host || '--') + '</td>' +
+              '<td class="mono">' + senderParts.map((p) => escapeHtml(p)).join('<br>') + '</td>' +
+              '<td><span class="pill ' + sigClass + '">' + escapeHtml(item.source || 'heuristics') + ' (' + escapeHtml(String(item.score || 0)) + ')</span><div class="mono" style="color:var(--muted);font-size:0.72rem;margin-top:0.2rem;">' + escapeHtml(reasonStr || '--') + '</div></td>' +
+              '<td style="max-width:340px;font-size:0.78rem;color:var(--text);">' + escapeHtml(item.messageSnippet || '') + '</td>' +
+              '<td style="text-align:right;"><button class="tiny" data-delete-email-trap="' + escapeHtml(item.key || '') + '">Dismiss</button></td>' +
+              '</tr>';
+          })
+          .join('');
+      }
     }
 
     async function saveRulesNow() {
@@ -1620,7 +1801,54 @@ function renderDashboardHtml() {
           body: JSON.stringify({ ip })
         });
         await loadStats(false);
+        return;
       }
+      const delEmailBtn = e.target.closest('[data-delete-email-trap]');
+      if (delEmailBtn) {
+        const key = delEmailBtn.getAttribute('data-delete-email-trap');
+        delEmailBtn.textContent = '...';
+        await fetch('/api/email-traps/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key })
+        });
+        await loadStats(false);
+        return;
+      }
+      const unbanEmailBtn = e.target.closest('[data-unban-email]');
+      if (unbanEmailBtn) {
+        const key = unbanEmailBtn.getAttribute('data-unban-email');
+        unbanEmailBtn.textContent = '...';
+        await fetch('/api/email-bans/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key })
+        });
+        await loadStats(false);
+      }
+    });
+
+    document.getElementById('manual-email-ban-btn').addEventListener('click', async () => {
+      const input = document.getElementById('manual-email-ban-input');
+      const statusEl = document.getElementById('manual-email-ban-status');
+      const target = input.value.trim();
+      if (!target) return;
+      statusEl.textContent = '';
+      const res = await fetch('/api/email-bans/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, reason: 'Manual dashboard block' })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        statusEl.textContent = data.error || 'Could not block target.';
+        statusEl.style.color = '#fda4af';
+        return;
+      }
+      input.value = '';
+      statusEl.textContent = 'Blocked ' + data.record.value;
+      statusEl.style.color = '#6ee7b7';
+      await loadStats(false);
     });
 
     document.getElementById('manual-ban-btn').addEventListener('click', async () => {
@@ -1643,6 +1871,22 @@ function renderDashboardHtml() {
       const out = document.getElementById('test-path-result');
       out.textContent = data.classification ? 'TRAP (' + data.classification.toUpperCase() + ')' : 'CLEAN (null)';
       out.style.color = data.classification === 'strong' ? '#fda4af' : data.classification === 'weak' ? '#fcd34d' : '#10b981';
+    });
+
+    document.getElementById('test-email-btn').addEventListener('click', async () => {
+      const phone = document.getElementById('test-email-phone').value.trim();
+      const message = document.getElementById('test-email-msg').value.trim();
+      const res = await fetch('/api/email-traps/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, message })
+      });
+      const data = await res.json();
+      const out = document.getElementById('test-email-result');
+      out.textContent = data.trapped
+        ? 'TRAPPED (score ' + data.score + ': ' + (data.reasons || []).join(', ') + ')'
+        : 'CLEAN (score ' + data.score + ')';
+      out.style.color = data.trapped ? '#fda4af' : '#10b981';
     });
 
     loadStats(true);
@@ -1750,18 +1994,108 @@ export default {
       });
     }
 
+    if (path === '/api/email-bans/add' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const target = String(body.target || '').trim().toLowerCase();
+      const reason = String(body.reason || 'Manual dashboard block').trim();
+      if (!target) {
+        return new Response(JSON.stringify({ ok: false, error: 'Enter an email address or domain.' }), {
+          status: 400,
+          headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+        });
+      }
+      if (target.includes('@')) {
+        const record = await banEmailAddress(target, env, {
+          reason,
+          host: 'cf-hp-stats.emerald-glen.com',
+          source: 'manual'
+        });
+        if (!record) {
+          return new Response(JSON.stringify({ ok: false, error: 'Invalid email address.' }), {
+            status: 400,
+            headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, record }), {
+          status: 200,
+          headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+        });
+      }
+      if (isFreeOrSharedEmailDomain(target)) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error: 'Refused: cannot full-block a shared consumer/ISP provider domain.'
+          }),
+          {
+            status: 400,
+            headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+          }
+        );
+      }
+      const record = await banEmailDomain(target, env, {
+        reason,
+        host: 'cf-hp-stats.emerald-glen.com',
+        source: 'manual'
+      });
+      if (!record) {
+        return new Response(JSON.stringify({ ok: false, error: 'Invalid domain name.' }), {
+          status: 400,
+          headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, record }), {
+        status: 200,
+        headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+      });
+    }
+
+    if (path === '/api/email-bans/delete' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const unbanned = await unbanEmailOrDomain(body.key, env);
+      return new Response(JSON.stringify({ ok: unbanned, unbanned: body.key || '' }), {
+        status: 200,
+        headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+      });
+    }
+
+    if (path === '/api/email-traps/delete' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const deleted = await deleteTrappedEmail(body.key, env);
+      return new Response(JSON.stringify({ ok: deleted, deleted: body.key || '' }), {
+        status: 200,
+        headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+      });
+    }
+
+    if (path === '/api/email-traps/test' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const result = evaluateEmailHeuristics(body, {
+        siteDomain: body.siteDomain || 'emerald-glen.com',
+        topicKeywords: Array.isArray(body.topicKeywords) ? body.topicKeywords : []
+      });
+      return new Response(JSON.stringify(result), {
+        status: 200,
+        headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+      });
+    }
+
     if (path === '/api/stats') {
       const days = Math.max(1, Math.min(30, Number(url.searchParams.get('days')) || 7));
       const token = env.CF_ANALYTICS_TOKEN || '';
       const customRules = await getCustomRules(env);
-      const [activeBans, telemetry] = await Promise.all([
+      const [activeBans, emailAndDomainBans, trappedEmails, telemetry] = await Promise.all([
         listActiveBansFromKv(env),
+        listEmailAndDomainBans(env),
+        listTrappedEmails(env),
         fetchZoneTrapTelemetry(token, days, customRules)
       ]);
 
       return new Response(
         JSON.stringify({
           activeBans,
+          emailAndDomainBans,
+          trappedEmails,
           telemetry,
           customRules,
           builtinRules: {
