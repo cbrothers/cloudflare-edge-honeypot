@@ -771,16 +771,25 @@ describe('email-trap module', () => {
         assert.equal(okRes.email, 'sarah.miller@gmail.com');
         assert.equal(okRes.name, 'Sarah Miller');
 
-        // 2. Non-Gmail Workspace domain fails when requireGmail is true
-        const nonGmailJwt = await signJwt({
+        // 2. Google Workspace account passes by default, fails only when requireGmail is true
+        const workspaceJwt = await signJwt({
             iss: 'https://accounts.google.com',
             aud: clientId,
-            email: 'robert@touristcraft.com',
+            email: 'craig@craigbrothers.com',
             email_verified: true,
-            name: 'Robert',
+            name: 'Craig Brothers',
             exp: futureExp
         });
-        const nonGmailRes = await verifyGoogleIdToken(nonGmailJwt, { clientId, jwks, now });
+        const wsAllowedRes = await verifyGoogleIdToken(workspaceJwt, { clientId, jwks, now });
+        assert.equal(wsAllowedRes.valid, true);
+        assert.equal(wsAllowedRes.email, 'craig@craigbrothers.com');
+
+        const nonGmailRes = await verifyGoogleIdToken(workspaceJwt, {
+            clientId,
+            requireGmail: true,
+            jwks,
+            now
+        });
         assert.equal(nonGmailRes.valid, false);
         assert.match(nonGmailRes.error, /@gmail\.com/);
 

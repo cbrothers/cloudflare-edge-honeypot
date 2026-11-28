@@ -1175,13 +1175,13 @@ function decodeJwtPart(b64url) {
 
 /**
  * Cryptographically verifies a Google Identity Services ID token (JWT) using Web Crypto (RS256)
- * against Google's public JWKS and enforces @gmail.com / @googlemail.com by default.
+ * against Google's public JWKS, optionally restricting to @gmail.com / @googlemail.com.
  */
 export async function verifyGoogleIdToken(
     idToken,
     {
         clientId = '',
-        requireGmail = true,
+        requireGmail = false,
         jwks = null,
         fetchFn = fetch,
         now = Date.now()
@@ -1225,7 +1225,7 @@ export async function verifyGoogleIdToken(
         return { valid: false, error: 'Google credential did not include a valid email address.' };
     }
 
-    if (requireGmail !== false) {
+    if (requireGmail === true) {
         const domain = extractEmailDomain(email);
         if (domain !== 'gmail.com' && domain !== 'googlemail.com') {
             return {
