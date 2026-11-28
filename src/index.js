@@ -1121,6 +1121,7 @@ export {
     classifyInquiryWithAi,
     classifyPhoneQuality,
     clearEmailBans,
+    clearGoogleJwksCache,
     countTopicKeywordMatches,
     deleteTrappedEmail,
     evaluateEmailHeuristics,
@@ -1133,5 +1134,6 @@ export {
     listTrappedEmails,
     logTrappedEmail,
     normalizeEmailAddress,
-    unbanEmailOrDomain
+    unbanEmailOrDomain,
+    verifyGoogleIdToken
 } from './email-trap.js';

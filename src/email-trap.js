@@ -621,6 +621,7 @@ export async function deleteTrappedEmail(key, env = {}) {
 export function clearEmailBans() {
     bannedEmails.clear();
     bannedDomains.clear();
+    clearGoogleJwksCache();
 }
 
 export function normalizeEmailAddress(email) {
@@ -1138,5 +1139,161 @@ export async function evaluateEmailTrap({
         bannedDomain,
         isExemptOwner,
         kvKey
+    };
+}
+
+export const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+const GOOGLE_JWKS_TTL_MS = 60 * 60 * 1000;
+let cachedGoogleJwks = { keys: null, expiresAt: 0 };
+
+export function clearGoogleJwksCache() {
+    cachedGoogleJwks = { keys: null, expiresAt: 0 };
+}
+
+function base64UrlToUint8Array(b64url) {
+    const padded = String(b64url || '')
+        .replace(/-/g, '+')
+        .replace(/_/g, '/')
+        .padEnd(Math.ceil(String(b64url || '').length / 4) * 4, '=');
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+}
+
+function decodeJwtPart(b64url) {
+    try {
+        const bytes = base64UrlToUint8Array(b64url);
+        const text = new TextDecoder().decode(bytes);
+        return JSON.parse(text);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Cryptographically verifies a Google Identity Services ID token (JWT) using Web Crypto (RS256)
+ * against Google's public JWKS and enforces @gmail.com / @googlemail.com by default.
+ */
+export async function verifyGoogleIdToken(
+    idToken,
+    {
+        clientId = '',
+        requireGmail = true,
+        jwks = null,
+        fetchFn = fetch,
+        now = Date.now()
+    } = {}
+) {
+    if (typeof idToken !== 'string' || !idToken.trim()) {
+        return { valid: false, error: 'Google Sign-In is required to submit an inquiry.' };
+    }
+    const expectedAud = typeof clientId === 'string' ? clientId.trim() : '';
+    if (!expectedAud) {
+        return { valid: false, error: 'Google Client ID is not configured.' };
+    }
+
+    const parts = idToken.trim().split('.');
+    if (parts.length !== 3) {
+        return { valid: false, error: 'Invalid Google credential format.' };
+    }
+
+    const [headerB64, payloadB64, sigB64] = parts;
+    const header = decodeJwtPart(headerB64);
+    const payload = decodeJwtPart(payloadB64);
+    if (!header || !payload || header.alg !== 'RS256') {
+        return { valid: false, error: 'Unsupported Google credential algorithm.' };
+    }
+
+    if (payload.iss !== 'https://accounts.google.com' && payload.iss !== 'accounts.google.com') {
+        return { valid: false, error: 'Invalid Google token issuer.' };
+    }
+    if (payload.aud !== expectedAud) {
+        return { valid: false, error: 'Google token audience mismatch.' };
+    }
+    if (typeof payload.exp !== 'number' || payload.exp * 1000 <= now - 30000) {
+        return { valid: false, error: 'Google Sign-In session expired. Please sign in again.' };
+    }
+    if (payload.email_verified !== true) {
+        return { valid: false, error: 'Your Google account email must be verified.' };
+    }
+
+    const email = normalizeEmailAddress(payload.email || '');
+    if (!email) {
+        return { valid: false, error: 'Google credential did not include a valid email address.' };
+    }
+
+    if (requireGmail !== false) {
+        const domain = extractEmailDomain(email);
+        if (domain !== 'gmail.com' && domain !== 'googlemail.com') {
+            return {
+                valid: false,
+                error: 'Please sign in with a @gmail.com Google account.'
+            };
+        }
+    }
+
+    let keys = null;
+    if (jwks && Array.isArray(jwks.keys)) {
+        keys = jwks.keys;
+    } else if (cachedGoogleJwks.keys && cachedGoogleJwks.expiresAt > now) {
+        keys = cachedGoogleJwks.keys;
+    } else {
+        try {
+            const res = await fetchFn(GOOGLE_JWKS_URL);
+            if (!res || !res.ok) {
+                return { valid: false, error: 'Could not reach Google verification service.' };
+            }
+            const data = await res.json();
+            keys = Array.isArray(data && data.keys) ? data.keys : null;
+            if (keys) {
+                cachedGoogleJwks = { keys, expiresAt: now + GOOGLE_JWKS_TTL_MS };
+            }
+        } catch {
+            return { valid: false, error: 'Could not verify Google Sign-In right now.' };
+        }
+    }
+
+    if (!keys || keys.length === 0) {
+        return { valid: false, error: 'No Google signing keys available.' };
+    }
+
+    const jwkKey = keys.find(
+        (k) => k && k.kty === 'RSA' && (!header.kid || !k.kid || k.kid === header.kid)
+    );
+    if (!jwkKey) {
+        return { valid: false, error: 'Matching Google signing key not found.' };
+    }
+
+    try {
+        const cryptoKey = await crypto.subtle.importKey(
+            'jwk',
+            jwkKey,
+            { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+            false,
+            ['verify']
+        );
+        const signedBytes = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+        const sigBytes = base64UrlToUint8Array(sigB64);
+        const verified = await crypto.subtle.verify(
+            'RSASSA-PKCS1-v1_5',
+            cryptoKey,
+            sigBytes,
+            signedBytes
+        );
+        if (!verified) {
+            return { valid: false, error: 'Invalid Google credential signature.' };
+        }
+    } catch {
+        return { valid: false, error: 'Google credential signature verification failed.' };
+    }
+
+    return {
+        valid: true,
+        email,
+        name: truncate(payload.name || payload.given_name || email.split('@')[0], 100),
+        sub: truncate(payload.sub || '', 128)
     };
 }

@@ -8,6 +8,7 @@ import {
     bannedEmails,
     bannedIps,
     clearBannedIps,
+    clearGoogleJwksCache,
     deleteTrappedEmail,
     deriveOverrideToken,
     evaluateEmailHeuristics,
@@ -15,7 +16,8 @@ import {
     isFreeOrSharedEmailDomain,
     isPlaceholderPhone,
     listEmailAndDomainBans,
-    listTrappedEmails
+    listTrappedEmails,
+    verifyGoogleIdToken
 } from '../src/index.js';
 import dashboardWorker from '../dashboard/worker.js';
 
@@ -717,5 +719,113 @@ describe('email-trap module', () => {
         );
         assert.equal(delBan.status, 200);
         assert.equal((await listEmailAndDomainBans(env)).some((b) => b.value === 'spambiz.io'), false);
+    });
+
+    test('verifyGoogleIdToken cryptographically verifies RS256 Google JWTs and enforces @gmail.com', async () => {
+        clearGoogleJwksCache();
+        const keyPair = await crypto.subtle.generateKey(
+            {
+                name: 'RSASSA-PKCS1-v1_5',
+                modulusLength: 2048,
+                publicExponent: new Uint8Array([1, 0, 1]),
+                hash: 'SHA-256'
+            },
+            true,
+            ['sign', 'verify']
+        );
+        const pubJwk = await crypto.subtle.exportKey('jwk', keyPair.publicKey);
+        pubJwk.kid = 'test-key-1';
+        const jwks = { keys: [pubJwk] };
+        const clientId = '815977672828-test.apps.googleusercontent.com';
+
+        const toB64Url = (input) => {
+            const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
+            return Buffer.from(bytes).toString('base64url');
+        };
+        const signJwt = async (claims, kid = 'test-key-1') => {
+            const header = toB64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid }));
+            const payload = toB64Url(JSON.stringify(claims));
+            const sig = await crypto.subtle.sign(
+                'RSASSA-PKCS1-v1_5',
+                keyPair.privateKey,
+                new TextEncoder().encode(`${header}.${payload}`)
+            );
+            return `${header}.${payload}.${toB64Url(new Uint8Array(sig))}`;
+        };
+
+        const now = Date.now();
+        const futureExp = Math.floor((now + 3600_000) / 1000);
+
+        // 1. Valid @gmail.com token passes
+        const validJwt = await signJwt({
+            iss: 'https://accounts.google.com',
+            aud: clientId,
+            sub: '12345',
+            email: 'Sarah.Miller@gmail.com',
+            email_verified: true,
+            name: 'Sarah Miller',
+            exp: futureExp
+        });
+        const okRes = await verifyGoogleIdToken(validJwt, { clientId, jwks, now });
+        assert.equal(okRes.valid, true);
+        assert.equal(okRes.email, 'sarah.miller@gmail.com');
+        assert.equal(okRes.name, 'Sarah Miller');
+
+        // 2. Non-Gmail Workspace domain fails when requireGmail is true
+        const nonGmailJwt = await signJwt({
+            iss: 'https://accounts.google.com',
+            aud: clientId,
+            email: 'robert@touristcraft.com',
+            email_verified: true,
+            name: 'Robert',
+            exp: futureExp
+        });
+        const nonGmailRes = await verifyGoogleIdToken(nonGmailJwt, { clientId, jwks, now });
+        assert.equal(nonGmailRes.valid, false);
+        assert.match(nonGmailRes.error, /@gmail\.com/);
+
+        // 3. Wrong audience fails
+        const wrongAudJwt = await signJwt({
+            iss: 'https://accounts.google.com',
+            aud: 'other-client.apps.googleusercontent.com',
+            email: 'sarah@gmail.com',
+            email_verified: true,
+            exp: futureExp
+        });
+        assert.equal((await verifyGoogleIdToken(wrongAudJwt, { clientId, jwks, now })).valid, false);
+
+        // 4. Expired token fails
+        const expiredJwt = await signJwt({
+            iss: 'https://accounts.google.com',
+            aud: clientId,
+            email: 'sarah@gmail.com',
+            email_verified: true,
+            exp: Math.floor((now - 120_000) / 1000)
+        });
+        assert.equal((await verifyGoogleIdToken(expiredJwt, { clientId, jwks, now })).valid, false);
+
+        // 5. Unverified email fails
+        const unverifiedJwt = await signJwt({
+            iss: 'https://accounts.google.com',
+            aud: clientId,
+            email: 'sarah@gmail.com',
+            email_verified: false,
+            exp: futureExp
+        });
+        assert.equal((await verifyGoogleIdToken(unverifiedJwt, { clientId, jwks, now })).valid, false);
+
+        // 6. Tampered payload fails signature check
+        const parts = validJwt.split('.');
+        const tamperedPayload = toB64Url(
+            JSON.stringify({
+                iss: 'https://accounts.google.com',
+                aud: clientId,
+                email: 'attacker@gmail.com',
+                email_verified: true,
+                exp: futureExp
+            })
+        );
+        const tamperedJwt = `${parts[0]}.${tamperedPayload}.${parts[2]}`;
+        assert.equal((await verifyGoogleIdToken(tamperedJwt, { clientId, jwks, now })).valid, false);
     });
 });
