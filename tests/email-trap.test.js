@@ -662,6 +662,51 @@ describe('email-trap module', () => {
         const statsJson = await statsRes.json();
         assert.ok(statsJson.emailAndDomainBans.some((b) => b.key === `${DOMAIN_BAN_KV_PREFIX}spambiz.io`));
 
+        // Dashboard /api/email-traps/test catches blocked domain both via email field and via message text
+        const testSenderRes = await dashboardWorker.fetch(
+            new Request('https://cf-hp-stats.emerald-glen.com/api/email-traps/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: 'robert@spambiz.io', message: 'Hi' })
+            }),
+            env
+        );
+        const testSenderJson = await testSenderRes.json();
+        assert.equal(testSenderJson.trapped, true);
+        assert.equal(testSenderJson.source, 'domain_ban');
+
+        const testMsgRes = await dashboardWorker.fetch(
+            new Request('https://cf-hp-stats.emerald-glen.com/api/email-traps/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: '', message: 'robert@spambiz.io' })
+            }),
+            env
+        );
+        const testMsgJson = await testMsgRes.json();
+        assert.equal(testMsgJson.trapped, true);
+        assert.equal(testMsgJson.source, 'domain_ban');
+
+        // Throwaway Gmail sender mentioning a blocked domain in message body is also trapped
+        const throwawayRes = await evaluateEmailTrap({
+            request: new Request('https://www.emerald-glen.com/api/inquiry', {
+                method: 'POST',
+                headers: { 'CF-Connecting-IP': '203.0.113.210' }
+            }),
+            env,
+            submission: {
+                name: 'Robert',
+                email: 'throwaway99@gmail.com',
+                phone: '518-555-0192',
+                message: 'Please reply to sales@touristcraft.com for details.'
+            },
+            options: SITE_OPTIONS
+        });
+        assert.equal(throwawayRes.trapped, true);
+        assert.equal(throwawayRes.source, 'domain_ban');
+        assert.equal(throwawayRes.bannedEmail, 'throwaway99@gmail.com');
+        assert.equal(throwawayRes.bannedDomain, null);
+
         const delBan = await dashboardWorker.fetch(
             new Request('https://cf-hp-stats.emerald-glen.com/api/email-bans/delete', {
                 method: 'POST',

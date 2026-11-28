@@ -1117,6 +1117,7 @@ export {
     bannedDomains,
     bannedEmails,
     checkEmailOrDomainBan,
+    checkSubmissionBlocklist,
     classifyInquiryWithAi,
     classifyPhoneQuality,
     clearEmailBans,

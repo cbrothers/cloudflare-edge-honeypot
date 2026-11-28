@@ -15,6 +15,7 @@ import {
   WEAK_SCANNER_SEGMENTS,
   banEmailAddress,
   banEmailDomain,
+  checkSubmissionBlocklist,
   classifyScannerPath,
   deleteTrappedEmail,
   evaluateEmailHeuristics,
@@ -1228,7 +1229,8 @@ function renderDashboardHtml() {
         </table>
       </div>
       <div class="tester-box">
-        <span style="font-size:0.8rem;color:var(--muted);font-weight:600;">Live Email Heuristic Tester:</span>
+        <span style="font-size:0.8rem;color:var(--muted);font-weight:600;">Live Email Trap Tester (Includes KV Blocklist):</span>
+        <input type="text" id="test-email-sender" placeholder="Sender Email (e.g. robert@touristcraft.com)" style="width:230px;">
         <input type="text" id="test-email-phone" placeholder="Phone (e.g. 1000000000)" style="width:180px;">
         <input type="text" id="test-email-msg" placeholder="Paste inquiry message text to test..." style="flex:1;min-width:260px;">
         <button id="test-email-btn">Test Inquiry</button>
@@ -1874,17 +1876,18 @@ function renderDashboardHtml() {
     });
 
     document.getElementById('test-email-btn').addEventListener('click', async () => {
+      const email = document.getElementById('test-email-sender').value.trim();
       const phone = document.getElementById('test-email-phone').value.trim();
       const message = document.getElementById('test-email-msg').value.trim();
       const res = await fetch('/api/email-traps/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, message })
+        body: JSON.stringify({ email, phone, message })
       });
       const data = await res.json();
       const out = document.getElementById('test-email-result');
       out.textContent = data.trapped
-        ? 'TRAPPED (score ' + data.score + ': ' + (data.reasons || []).join(', ') + ')'
+        ? 'TRAPPED (' + (data.source || 'heuristics') + ', score ' + data.score + ': ' + (data.reasons || []).join(', ') + ')'
         : 'CLEAN (score ' + data.score + ')';
       out.style.color = data.trapped ? '#fda4af' : '#10b981';
     });
@@ -2070,10 +2073,35 @@ export default {
 
     if (path === '/api/email-traps/test' && request.method === 'POST') {
       const body = await request.json().catch(() => ({}));
-      const result = evaluateEmailHeuristics(body, {
-        siteDomain: body.siteDomain || 'emerald-glen.com',
-        topicKeywords: Array.isArray(body.topicKeywords) ? body.topicKeywords : []
-      });
+      const siteDomain = body.siteDomain || 'emerald-glen.com';
+      const [blockMatch, heur] = await Promise.all([
+        checkSubmissionBlocklist(body, { siteDomain }, env),
+        Promise.resolve(
+          evaluateEmailHeuristics(body, {
+            siteDomain,
+            topicKeywords: Array.isArray(body.topicKeywords) ? body.topicKeywords : []
+          })
+        )
+      ]);
+      const result = blockMatch.blocked
+        ? {
+            trapped: true,
+            source: blockMatch.matchType === 'domain' ? 'domain_ban' : 'email_ban',
+            score: Math.max(100, heur.score),
+            threshold: heur.threshold,
+            reasons: [
+              blockMatch.matchType === 'domain'
+                ? 'blocked_sender_domain (' + blockMatch.matchedValue + ')'
+                : 'blocked_sender_email (' + blockMatch.matchedValue + ')',
+              ...heur.reasons
+            ],
+            details: [
+              'Matched active ' + blockMatch.matchType + ' block: ' + blockMatch.matchedValue,
+              ...heur.details
+            ],
+            matchedTopicKeywords: heur.matchedTopicKeywords
+          }
+        : heur;
       return new Response(JSON.stringify(result), {
         status: 200,
         headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }

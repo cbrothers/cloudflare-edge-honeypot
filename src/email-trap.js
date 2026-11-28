@@ -861,6 +861,56 @@ export async function checkEmailOrDomainBan(email, env = {}, now = Date.now()) {
     return { blocked: false, matchType: null, matchedValue: null, record: null };
 }
 
+/**
+ * Checks the sender email and any email addresses or external domains embedded in the message
+ * against active email_ban:* and domain_ban:* entries.
+ */
+export async function checkSubmissionBlocklist(
+    submission = {},
+    options = {},
+    env = {},
+    now = Date.now()
+) {
+    const candidates = [];
+    const seen = new Set();
+    const pushCandidate = (val) => {
+        const cleaned = String(val || '').trim().toLowerCase();
+        if (cleaned && !seen.has(cleaned)) {
+            seen.add(cleaned);
+            candidates.push(cleaned);
+        }
+    };
+
+    if (submission.email) {
+        pushCandidate(submission.email);
+    }
+
+    const message = String(submission.message || '');
+    if (message.trim()) {
+        const entities = extractMessageEntities(message, options.siteDomain || '');
+        for (const e of entities.emails.slice(0, 5)) {
+            pushCandidate(e);
+        }
+        for (const d of entities.externalDomains.slice(0, 5)) {
+            pushCandidate(d);
+        }
+        const trimmedMsg = message.trim();
+        if (!/\s/.test(trimmedMsg) && trimmedMsg.includes('.')) {
+            const singleDomain = extractEmailDomain(trimmedMsg);
+            if (singleDomain) pushCandidate(singleDomain);
+        }
+    }
+
+    for (const candidate of candidates) {
+        const match = await checkEmailOrDomainBan(candidate, env, now);
+        if (match.blocked) {
+            return match;
+        }
+    }
+
+    return { blocked: false, matchType: null, matchedValue: null, record: null };
+}
+
 export async function listEmailAndDomainBans(env = {}, limit = 200) {
     if (!env || !env.SECURITY_BANS || typeof env.SECURITY_BANS.list !== 'function') {
         return [];
@@ -934,12 +984,14 @@ export async function evaluateEmailTrap({
     let details = [];
     let aiVerdict = null;
     let matchedBlockType = null;
+    let matchedBlockValue = null;
 
-    if (options.checkBlocklist !== false && submission.email) {
-        const blockMatch = await checkEmailOrDomainBan(submission.email, env, now);
+    if (options.checkBlocklist !== false && (submission.email || submission.message)) {
+        const blockMatch = await checkSubmissionBlocklist(submission, options, env, now);
         if (blockMatch.blocked) {
             trapped = true;
             matchedBlockType = blockMatch.matchType;
+            matchedBlockValue = blockMatch.matchedValue;
             source = blockMatch.matchType === 'domain' ? 'domain_ban' : 'email_ban';
             score = 100;
             reasons = [
@@ -1001,10 +1053,13 @@ export async function evaluateEmailTrap({
                 reasons.slice(0, 4).join(', ') ||
                 'Email trap triggered';
 
+            const normalizedSubmissionEmail = normalizeEmailAddress(submission.email || '');
+            const normalizedSubmissionDomain = extractEmailDomain(submission.email || '');
+
             if (
                 options.banEmailOnTrap !== false &&
                 submission.email &&
-                matchedBlockType !== 'email'
+                !(matchedBlockType === 'email' && normalizedSubmissionEmail === matchedBlockValue)
             ) {
                 const emailRec = await banEmailAddress(
                     submission.email,
@@ -1023,7 +1078,7 @@ export async function evaluateEmailTrap({
             if (
                 options.banDomainOnTrap !== false &&
                 submission.email &&
-                matchedBlockType !== 'domain'
+                !(matchedBlockType === 'domain' && normalizedSubmissionDomain === matchedBlockValue)
             ) {
                 const domainRec = await banEmailDomain(
                     submission.email,
