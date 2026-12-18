@@ -516,4 +516,68 @@ describe('cloudflare-edge-honeypot shared module', () => {
         assert.ok(stored.bannedAt > 0);
         assert.ok(stored.expiresAt > stored.bannedAt);
     });
+
+    test('Dec 2026 7-day audit attack vectors trigger strong/weak traps without blocking benign routes', () => {
+        const strongProbes = [
+            '/.env1',
+            '/.env_sample',
+            '/.env_prd',
+            '/.envs/.production/.django',
+            '/serviceAccountCredentials.json',
+            '/service-account-credentials.json',
+            '/client_secret.json',
+            '/amplifyconfiguration.json',
+            '/aws-config.json',
+            '/AwsConfig.json',
+            '/Dockerrun.aws.json',
+            '/firebase-config.json',
+            '/firebase-debug.log',
+            '/credentials',
+            '/.credentials',
+            '/id_rsa',
+            '/authorized_keys',
+            '/public_html.zip',
+            '/site.zip',
+            '/db.zip',
+            '/backup.tgz',
+            '/backup.rar',
+            '/backup.7z',
+            '/.m2/settings.xml',
+            '/.bash_history',
+            '/.psql_history',
+            '/.composer-auth.json',
+            '/.idea/deployment.xml',
+            '/.nuget/nuget.config',
+            '/.msmtprc',
+            '/.ftpconfig',
+            '/sftp-config.json',
+            '/recentservers.xml',
+            '/_netrc',
+            '/CVS/Root',
+            '/_darcs/prefs/binaries',
+            '/configprops',
+            '/Procfile',
+            '/Properties/launchSettings.json',
+            '/log/production.log',
+            '/access.log',
+            '/npm-debug.log'
+        ];
+        for (const p of strongProbes) {
+            assert.equal(classifyScannerPath(p), 'strong', `Expected strong trap for ${p}`);
+        }
+
+        for (const p of ['/env', '/backup', '/core']) {
+            assert.equal(classifyScannerPath(p), 'weak', `Expected weak trap for ${p}`);
+        }
+
+        for (const benign of [
+            '/',
+            '/contact',
+            '/about',
+            '/.well-known/security.txt',
+            '/.well-known/acme-challenge/abc123token'
+        ]) {
+            assert.equal(classifyScannerPath(benign), null, `Expected benign path ${benign} not to trap`);
+        }
+    });
 });

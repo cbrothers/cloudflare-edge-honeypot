@@ -95,7 +95,7 @@ async function listActiveBansFromKv(env) {
   return records.filter(Boolean).sort((a, b) => b.bannedAt - a.bannedAt);
 }
 
-async function fetchZoneTrapTelemetry(token, days = 7, customRules = null) {
+async function fetchZoneTrapTelemetry(token, days = 7, customRules = null, { bypassCache = false } = {}) {
   if (!token) {
     return {
       configured: false,
@@ -117,7 +117,7 @@ async function fetchZoneTrapTelemetry(token, days = 7, customRules = null) {
   const now = Date.now();
   const rulesHash = customRules ? JSON.stringify(customRules) : '';
   const cacheKey = `${days}:${rulesHash}`;
-  if (cachedZoneStats.key === cacheKey && cachedZoneStats.expiresAt > now && cachedZoneStats.data) {
+  if (!bypassCache && cachedZoneStats.key === cacheKey && cachedZoneStats.expiresAt > now && cachedZoneStats.data) {
     return cachedZoneStats.data;
   }
 
@@ -393,7 +393,8 @@ async function fetchZoneTrapTelemetry(token, days = 7, customRules = null) {
       path: item.path,
       count: item.count,
       status: item.status,
-      zoneCount: item.zones.size
+      zoneCount: item.zones.size,
+      zones: [...item.zones].sort()
     }))
     .sort((a, b) => b.count - a.count);
 
@@ -2108,6 +2109,50 @@ export default {
       });
     }
 
+    if (path === '/api/alerts/status') {
+      let lastRun = null;
+      let seenCount = 0;
+      if (env && env.SECURITY_BANS && typeof env.SECURITY_BANS.get === 'function') {
+        try {
+          const rawLast = await env.SECURITY_BANS.get(ALERT_LAST_RUN_KV_KEY);
+          if (rawLast) lastRun = JSON.parse(rawLast);
+        } catch {}
+        try {
+          const rawSeen = await env.SECURITY_BANS.get(ALERT_SEEN_PATHS_KV_KEY);
+          if (rawSeen) seenCount = Object.keys(JSON.parse(rawSeen) || {}).length;
+        } catch {}
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          recipient: env.ALERT_MAIL_TO || '',
+          sender: env.ALERT_MAIL_FROM || 'honeypot@emerald-glen.com',
+          minHits: Number(env.ALERT_MIN_HITS) || 3,
+          minZones: Number(env.ALERT_MIN_ZONES) || 2,
+          dedupeDays: Number(env.ALERT_DEDUPE_DAYS) || 7,
+          seenCount,
+          lastRun
+        }),
+        {
+          status: 200,
+          headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+        }
+      );
+    }
+
+    if (path === '/api/alerts/check' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const result = await runDailyThreatCheck(env, {
+        days: Math.max(1, Math.min(7, Number(body.days) || 1)),
+        dryRun: Boolean(body.dryRun),
+        forceSend: Boolean(body.forceSend)
+      });
+      return new Response(JSON.stringify(result), {
+        status: result.ok ? 200 : 500,
+        headers: { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+      });
+    }
+
     if (path === '/api/stats') {
       const days = Math.max(1, Math.min(30, Number(url.searchParams.get('days')) || 7));
       const token = env.CF_ANALYTICS_TOKEN || '';
@@ -2146,5 +2191,324 @@ export default {
       status: 200,
       headers: { ...securityHeaders, 'Content-Type': 'text/html; charset=utf-8' }
     });
+  },
+
+  async scheduled(_controller, env, ctx) {
+    const job = runDailyThreatCheck(env, { days: 1, dryRun: false, forceSend: false });
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(job);
+    } else {
+      await job;
+    }
   }
 };
+
+export const ALERT_SEEN_PATHS_KV_KEY = 'alert:seen_paths';
+export const ALERT_LAST_RUN_KV_KEY = 'alert:last_run';
+
+const BENIGN_EXACT_PATHS = new Set([
+  '/',
+  '/index.html',
+  '/robots.txt',
+  '/favicon.ico',
+  '/sitemap.xml',
+  '/ads.txt',
+  '/app-ads.txt',
+  '/site.webmanifest',
+  '/manifest.json',
+  '/browserconfig.xml',
+  '/humans.txt',
+  '/contact',
+  '/about',
+  '/privacy',
+  '/privacy-policy',
+  '/terms',
+  '/terms-of-service',
+  '/blog',
+  '/search',
+  '/feed',
+  '/rss',
+  '/rss.xml'
+]);
+
+const BENIGN_STATIC_EXT_REGEX =
+  /\.(?:png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|otf|mp3|mp4|webm|ogg|wav|css|map)$/i;
+
+const STRONG_CANDIDATE_HINT_REGEX =
+  /(?:^\/\.|env|secret|cred|passwd|shadow|id_rsa|authorized_keys|token|key|aws|gcp|firebase|azure|sftp|ftp|sql|dump|backup|archive|zip|tgz|tar|rar|7z|log|debug|php|asp|jsp|cgi|actuator|config|settings|procfile|dockerfile|terraform|kube|jenkins|composer|nuget|darcs|cvs|git|svn|hg)/i;
+
+function escapeAlertHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
+}
+
+export function isBenignAlertPath(pathname) {
+  if (typeof pathname !== 'string' || !pathname.trim()) return true;
+  const normalized = pathname.trim().toLowerCase().replace(/\/+$/, '') || '/';
+  if (BENIGN_EXACT_PATHS.has(normalized)) return true;
+  if (normalized.startsWith('/.well-known/')) return true;
+  if (normalized.startsWith('/cdn-cgi/')) return true;
+  if (normalized.startsWith('/apple-touch-icon')) return true;
+  if (BENIGN_STATIC_EXT_REGEX.test(normalized) && !normalized.startsWith('/.')) return true;
+  return false;
+}
+
+export function suggestRuleTier(pathname) {
+  const normalized = String(pathname || '').trim().toLowerCase();
+  return STRONG_CANDIDATE_HINT_REGEX.test(normalized) ? 'strong' : 'weak';
+}
+
+export function filterNewThreatCandidates(
+  uncaughtPaths,
+  seenMap = {},
+  { minHits = 3, minZones = 2, now = Date.now(), dedupeMs = 7 * 24 * 60 * 60 * 1000 } = {}
+) {
+  const prunedSeen = {};
+  for (const [k, ts] of Object.entries(seenMap || {})) {
+    const numTs = Number(ts) || 0;
+    if (numTs > 0 && now - numTs < dedupeMs) {
+      prunedSeen[k] = numTs;
+    }
+  }
+
+  const candidates = [];
+  for (const item of Array.isArray(uncaughtPaths) ? uncaughtPaths : []) {
+    if (!item || typeof item.path !== 'string') continue;
+    if (isBenignAlertPath(item.path)) continue;
+    const key = item.path.trim().toLowerCase();
+    const count = Number(item.count) || 0;
+    const zoneCount = Number(item.zoneCount) || (Array.isArray(item.zones) ? item.zones.length : 0);
+    if (count < minHits && zoneCount < minZones) continue;
+    if (prunedSeen[key]) continue;
+
+    candidates.push({
+      path: item.path,
+      normalizedPath: key,
+      count,
+      status: Number(item.status) || 404,
+      zoneCount,
+      zones: Array.isArray(item.zones) ? item.zones : [],
+      suggestedTier: suggestRuleTier(item.path)
+    });
+  }
+
+  candidates.sort((a, b) => b.count - a.count || b.zoneCount - a.zoneCount);
+  const nextSeen = { ...prunedSeen };
+  for (const c of candidates) {
+    nextSeen[c.normalizedPath] = now;
+  }
+
+  return { candidates, nextSeen, prunedSeen };
+}
+
+export function buildThreatAlertEmail({
+  newThreats = [],
+  telemetry = {},
+  activeBansCount = 0,
+  dashboardUrl = 'https://cf-hp-stats.emerald-glen.com',
+  windowDays = 1,
+  isTest = false
+}) {
+  const count = newThreats.length;
+  const windowLabel = windowDays === 1 ? '24h' : `${windowDays}d`;
+  const subject = isTest && count === 0
+    ? `[Honeypot Alert Test] Daily check active (0 new unmatched probes in last ${windowLabel})`
+    : `[Honeypot Alert] ${count} new unmatched probe path${count === 1 ? '' : 's'} detected (${windowLabel})`;
+
+  const lines = [
+    `Cloudflare Edge Honeypot Daily Threat Check (${windowLabel})`,
+    `Generated: ${telemetry.generatedAt || new Date().toISOString()}`,
+    `Zones Checked: ${(telemetry.domainMatrix || []).length} | Active KV Bans: ${activeBansCount} | Trap Hits (${windowLabel}): ${telemetry.totalTrapHits || 0} | 403 Blocks: ${telemetry.total403Blocks || 0}`,
+    ''
+  ];
+
+  if (count === 0) {
+    lines.push('No new unmatched scanner paths crossed alert threshold during this window.');
+  } else {
+    lines.push('New Unmatched 4xx Probe Candidates (not yet in builtin or KV custom rules):');
+    for (const t of newThreats.slice(0, 40)) {
+      const zoneList = (t.zones || []).slice(0, 4).join(', ');
+      lines.push(
+        `- ${t.path} | hits: ${t.count} | zones: ${t.zoneCount}${zoneList ? ` (${zoneList})` : ''} | HTTP ${t.status} | suggested: ${t.suggestedTier}`
+      );
+    }
+  }
+
+  lines.push('', `Review & promote rules in KV: ${dashboardUrl}`);
+  const text = lines.join('\n');
+
+  const rowsHtml = newThreats
+    .slice(0, 40)
+    .map((t) => {
+      const tierBadge =
+        t.suggestedTier === 'strong'
+          ? '<span style="background:#7f1d1d;color:#fecaca;padding:2px 6px;border-radius:4px;font-size:12px;">Strong (24h Ban)</span>'
+          : '<span style="background:#78350f;color:#fde68a;padding:2px 6px;border-radius:4px;font-size:12px;">Weak (Block)</span>';
+      const zonesText = (t.zones || []).slice(0, 4).join(', ');
+      return `<tr>
+        <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-family:Consolas,monospace;font-size:13px;">${escapeAlertHtml(t.path)}</td>
+        <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;">${t.count}</td>
+        <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#475569;">${t.zoneCount}${zonesText ? ` (${escapeAlertHtml(zonesText)})` : ''}</td>
+        <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:center;">${t.status}</td>
+        <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${tierBadge}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const html = `<!doctype html>
+<html>
+<body style="font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#f8fafc;padding:20px;">
+  <div style="max-width:760px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:20px;">
+    <h2 style="margin:0 0 8px 0;color:#0f172a;">Cloudflare Edge Honeypot Daily Threat Check (${escapeAlertHtml(windowLabel)})</h2>
+    <p style="margin:0 0 16px 0;color:#475569;font-size:13px;">
+      Active KV Bans: <strong>${activeBansCount}</strong> &middot;
+      Trap Hits (${escapeAlertHtml(windowLabel)}): <strong>${telemetry.totalTrapHits || 0}</strong> &middot;
+      403 Blocks: <strong>${telemetry.total403Blocks || 0}</strong> &middot;
+      New Candidates: <strong>${count}</strong>
+    </p>
+    ${
+      count === 0
+        ? '<p style="color:#334155;font-size:14px;">No new unmatched scanner paths crossed alert threshold during this window.</p>'
+        : `<table style="width:100%;border-collapse:collapse;margin-bottom:16px;">
+            <thead>
+              <tr style="background:#f1f5f9;text-align:left;font-size:12px;color:#334155;">
+                <th style="padding:8px;border-bottom:2px solid #cbd5e1;">Path</th>
+                <th style="padding:8px;border-bottom:2px solid #cbd5e1;text-align:right;">Hits</th>
+                <th style="padding:8px;border-bottom:2px solid #cbd5e1;">Zones</th>
+                <th style="padding:8px;border-bottom:2px solid #cbd5e1;text-align:center;">HTTP</th>
+                <th style="padding:8px;border-bottom:2px solid #cbd5e1;">Suggested Rule</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>`
+    }
+    <p style="margin:16px 0 0 0;">
+      <a href="${escapeAlertHtml(dashboardUrl)}" style="display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;padding:10px 16px;border-radius:6px;font-size:13px;font-weight:700;">Open cf-hp-stats Dashboard</a>
+    </p>
+    <p style="margin:14px 0 0 0;color:#64748b;font-size:11px;">
+      Alerts are deduplicated for 7 days in SECURITY_BANS KV. Promote verified probes to config:rules or cloudflare-edge-honeypot.
+    </p>
+  </div>
+</body>
+</html>`;
+
+  return { subject, text, html };
+}
+
+export async function runDailyThreatCheck(
+  env,
+  { days = 1, now = Date.now(), dryRun = false, forceSend = false, fetchTelemetryFn = fetchZoneTrapTelemetry } = {}
+) {
+  const ranAt = new Date(now).toISOString();
+  const minHits = Math.max(1, Number(env && env.ALERT_MIN_HITS) || 3);
+  const minZones = Math.max(1, Number(env && env.ALERT_MIN_ZONES) || 2);
+  const dedupeDays = Math.max(1, Number(env && env.ALERT_DEDUPE_DAYS) || 7);
+  const dedupeMs = dedupeDays * 24 * 60 * 60 * 1000;
+  const toEmail = (env && env.ALERT_MAIL_TO) || '';
+  const fromEmail = (env && env.ALERT_MAIL_FROM) || 'honeypot@emerald-glen.com';
+  const dashboardUrl = (env && env.ALERT_DASHBOARD_URL) || 'https://cf-hp-stats.emerald-glen.com';
+
+  const customRules = await getCustomRules(env, now);
+  const telemetry = await fetchTelemetryFn((env && env.CF_ANALYTICS_TOKEN) || '', days, customRules, {
+    bypassCache: true
+  });
+
+  if (!telemetry || !telemetry.configured || telemetry.error) {
+    const summary = {
+      ok: false,
+      ranAt,
+      error: (telemetry && telemetry.error) || 'Telemetry query failed',
+      checkedUncaught: 0,
+      newThreatsCount: 0,
+      emailSent: false
+    };
+    if (!dryRun && env && env.SECURITY_BANS && typeof env.SECURITY_BANS.put === 'function') {
+      await env.SECURITY_BANS.put(ALERT_LAST_RUN_KV_KEY, JSON.stringify(summary));
+    }
+    return summary;
+  }
+
+  let seenMap = {};
+  if (env && env.SECURITY_BANS && typeof env.SECURITY_BANS.get === 'function') {
+    try {
+      const raw = await env.SECURITY_BANS.get(ALERT_SEEN_PATHS_KV_KEY);
+      if (raw) seenMap = JSON.parse(raw) || {};
+    } catch {}
+  }
+
+  const { candidates, nextSeen } = filterNewThreatCandidates(telemetry.uncaughtPaths || [], seenMap, {
+    minHits,
+    minZones,
+    now,
+    dedupeMs
+  });
+
+  const activeBans = await listActiveBansFromKv(env);
+  let emailSent = false;
+  let emailError = null;
+  let messageId = null;
+
+  const shouldSend = candidates.length > 0 || forceSend;
+  if (shouldSend && !dryRun) {
+    if (!env || !env.EMAIL || typeof env.EMAIL.send !== 'function' || !toEmail) {
+      emailError = 'EMAIL binding or ALERT_MAIL_TO not configured';
+    } else {
+      try {
+        const msg = buildThreatAlertEmail({
+          newThreats: candidates,
+          telemetry,
+          activeBansCount: activeBans.length,
+          dashboardUrl,
+          windowDays: days,
+          isTest: forceSend && candidates.length === 0
+        });
+        const sendResp = await env.EMAIL.send({
+          to: [{ email: toEmail, name: 'Craig' }],
+          from: { email: fromEmail, name: 'CF Edge Honeypot' },
+          subject: msg.subject,
+          text: msg.text,
+          html: msg.html
+        });
+        emailSent = true;
+        messageId = (sendResp && sendResp.messageId) || null;
+      } catch (err) {
+        emailError = String((err && err.message) || err);
+      }
+    }
+  }
+
+  if (!dryRun && env && env.SECURITY_BANS && typeof env.SECURITY_BANS.put === 'function') {
+    if (emailSent || Object.keys(nextSeen).length !== Object.keys(seenMap).length) {
+      await env.SECURITY_BANS.put(ALERT_SEEN_PATHS_KV_KEY, JSON.stringify(emailSent ? nextSeen : seenMap));
+    }
+    await env.SECURITY_BANS.put(
+      ALERT_LAST_RUN_KV_KEY,
+      JSON.stringify({
+        ok: !emailError,
+        ranAt,
+        days,
+        checkedUncaught: (telemetry.uncaughtPaths || []).length,
+        newThreatsCount: candidates.length,
+        emailSent,
+        messageId,
+        emailError,
+        samplePaths: candidates.slice(0, 10).map((c) => c.path)
+      })
+    );
+  }
+
+  return {
+    ok: !emailError,
+    ranAt,
+    days,
+    dryRun,
+    forceSend,
+    checkedUncaught: (telemetry.uncaughtPaths || []).length,
+    newThreatsCount: candidates.length,
+    newThreats: candidates,
+    emailSent,
+    messageId,
+    emailError
+  };
+}

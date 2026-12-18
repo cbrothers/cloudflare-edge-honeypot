@@ -9,7 +9,7 @@
   },
   "type": "module",
   "scripts": {
-    "test": "node --test tests/honeypot.test.js tests/email-trap.test.js",
+    "test": "node --test tests/honeypot.test.js tests/email-trap.test.js tests/daily-alerts.test.js",
     "stats": "node scripts/honeypot-stats.mjs"
   },
   "repository": {

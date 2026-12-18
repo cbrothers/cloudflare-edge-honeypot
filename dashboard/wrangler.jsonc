@@ -5,6 +5,26 @@
   "compatibility_date": "2026-11-01",
   "account_id": "3fd61ce34cc15f05d0af93a665d5f49f",
   "workers_dev": false,
+  "keep_vars": true,
+  "observability": {
+    "enabled": true
+  },
+  "triggers": {
+    "crons": ["0 13 * * *"]
+  },
+  "vars": {
+    "ALERT_MAIL_TO": "craig@craigbrothers.com",
+    "ALERT_MAIL_FROM": "honeypot@emerald-glen.com",
+    "ALERT_MIN_HITS": "3",
+    "ALERT_MIN_ZONES": "2",
+    "ALERT_DEDUPE_DAYS": "7",
+    "ALERT_DASHBOARD_URL": "https://cf-hp-stats.emerald-glen.com"
+  },
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
   "routes": [
     {
       "pattern": "cf-hp-stats.emerald-glen.com",
