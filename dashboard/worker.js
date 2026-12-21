@@ -1111,6 +1111,38 @@ function renderDashboardHtml() {
       </div>
     </section>
 
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Uncaught 4xx/5xx Probe Candidates (Promote in 1 Click)</h2>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:0.15rem;">
+            4xx/5xx paths not yet matched by built-in or KV rules. Review zones before promoting.
+          </div>
+        </div>
+        <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+          <span id="uncaught-count-badge" style="font-size:0.78rem;color:var(--muted);"></span>
+          <input type="search" id="uncaught-filter" placeholder="Filter candidate paths or zones..." style="width:240px;padding:0.35rem 0.6rem;">
+          <button id="toggle-uncaught-size-btn">Show All Rows</button>
+        </div>
+      </div>
+      <div class="table-wrap" id="uncaught-table-wrap" style="max-height: 640px;">
+        <table>
+          <thead>
+            <tr>
+              <th style="text-align:right;">Hits</th>
+              <th>Status</th>
+              <th>Zones</th>
+              <th>Candidate Path</th>
+              <th style="text-align:right;">Add to KV Store</th>
+            </tr>
+          </thead>
+          <tbody id="uncaught-paths-tbody">
+            <tr><td colspan="5" style="color:var(--muted);">Loading uncaught 4xx/5xx paths...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="grid-2">
       <div class="card">
         <div class="card-header">
@@ -1139,28 +1171,9 @@ function renderDashboardHtml() {
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">Uncaught 4xx/5xx Probe Candidates (Promote in 1 Click)</h2>
-        </div>
-        <div class="table-wrap" style="max-height: 250px;">
-          <table>
-            <thead>
-              <tr>
-                <th style="text-align:right;">Hits</th>
-                <th>Status</th>
-                <th style="text-align:right;">Zones</th>
-                <th>Path</th>
-                <th style="text-align:right;">Add to KV Store</th>
-              </tr>
-            </thead>
-            <tbody id="uncaught-paths-tbody">
-              <tr><td colspan="5" style="color:var(--muted);">Loading uncaught 4xx/5xx paths...</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="card-header" style="border-top:1px solid var(--border);">
           <h2 class="card-title">Honeypot Trap Hits by Domain Zone</h2>
         </div>
-        <div id="zones-bars" style="padding: 0.6rem 0; max-height: 240px; overflow-y: auto;">
+        <div id="zones-bars" style="padding: 0.6rem 0; max-height: 520px; overflow-y: auto;">
           <div style="padding:1rem 1.25rem;color:var(--muted);">Loading zone breakdown...</div>
         </div>
       </div>
@@ -1571,25 +1584,46 @@ function renderDashboardHtml() {
       }
 
       // 4. Uncaught 4xx/5xx candidates
-      const filteredUncaught = (tel.uncaughtPaths || []).filter(
-        (p) => !filter || p.path.toLowerCase().includes(filter)
-      );
+      const uncaughtFilter = (document.getElementById('uncaught-filter')?.value || '').trim().toLowerCase();
+      const allUncaught = tel.uncaughtPaths || [];
+      const filteredUncaught = allUncaught.filter((p) => {
+        const pathLower = (p.path || '').toLowerCase();
+        const zonesLower = (p.zones || []).join(' ').toLowerCase();
+        if (filter && !pathLower.includes(filter) && !zonesLower.includes(filter)) {
+          return false;
+        }
+        if (uncaughtFilter && !pathLower.includes(uncaughtFilter) && !zonesLower.includes(uncaughtFilter)) {
+          return false;
+        }
+        return true;
+      });
+      const uncaughtBadge = document.getElementById('uncaught-count-badge');
+      if (uncaughtBadge) {
+        uncaughtBadge.textContent = \`Showing \${filteredUncaught.length} of \${allUncaught.length} candidates\`;
+      }
       const uncaughtTbody = document.getElementById('uncaught-paths-tbody');
       if (filteredUncaught.length === 0) {
         uncaughtTbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">No uncaught 4xx/5xx probe candidates.</td></tr>';
       } else {
         uncaughtTbody.innerHTML = filteredUncaught
           .map(
-            (p) => \`<tr>
+            (p) => {
+              const zoneList = (p.zones || []).join(', ');
+              return \`<tr>
               <td class="num" style="font-weight:700;">\${p.count.toLocaleString()}x</td>
               <td><span class="pill \${statusPillClass(p.status || 404)}">\${p.status || 404}</span></td>
-              <td class="num">\${p.zoneCount}</td>
-              <td class="mono">\${escapeHtml(p.path)}</td>
+              <td title="\${escapeHtml(zoneList)}">
+                <span class="num" style="font-weight:600;">\${p.zoneCount}</span>
+                \${zoneList ? \`<span style="color:var(--muted);font-size:0.78rem;margin-left:0.35rem;">(\${escapeHtml(zoneList)})</span>\` : ''}
+              </td>
+              <td class="mono" style="font-size:0.85rem;">\${escapeHtml(p.path)}</td>
               <td style="text-align:right;white-space:nowrap;">
                 <button class="tiny danger" data-promote-strong="\${escapeHtml(p.path)}">+Strong</button>
                 <button class="tiny" data-promote-weak="\${escapeHtml(p.path)}">+Weak</button>
+                <button class="tiny" data-promote-allow="\${escapeHtml(p.path)}">Allow</button>
               </td>
-            </tr>\`
+            </tr>\`;
+            }
           )
           .join('');
       }
@@ -1741,6 +1775,15 @@ function renderDashboardHtml() {
     document.getElementById('refresh-btn').addEventListener('click', () => loadStats(true));
     document.getElementById('days-select').addEventListener('change', () => loadStats(false));
     document.getElementById('path-filter').addEventListener('input', renderAll);
+    document.getElementById('uncaught-filter').addEventListener('input', renderAll);
+    let uncaughtExpanded = false;
+    document.getElementById('toggle-uncaught-size-btn').addEventListener('click', () => {
+      uncaughtExpanded = !uncaughtExpanded;
+      const wrap = document.getElementById('uncaught-table-wrap');
+      const btn = document.getElementById('toggle-uncaught-size-btn');
+      wrap.style.maxHeight = uncaughtExpanded ? 'none' : '640px';
+      btn.textContent = uncaughtExpanded ? 'Compact Height' : 'Show All Rows';
+    });
     document.getElementById('status-filter').addEventListener('change', renderAll);
     document.getElementById('signal-filter').addEventListener('change', renderAll);
     document.getElementById('save-rules-btn').addEventListener('click', saveRulesNow);

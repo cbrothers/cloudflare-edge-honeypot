@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import dashboardWorker, {
     ALERT_LAST_RUN_KV_KEY,
     ALERT_SEEN_PATHS_KV_KEY,
     buildThreatAlertEmail,
@@ -198,5 +198,16 @@ describe('Daily Threat Alert Cron Engine (cf-hp-stats)', () => {
         });
         assert.equal(msg.html.includes('<script>'), false);
         assert.ok(msg.html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+    });
+
+    test('dashboard root renders full-width Uncaught Probe Candidates section with filter and expand toggle', async () => {
+        const res = await dashboardWorker.fetch(new Request('https://cf-hp-stats.emerald-glen.com/'), {});
+        assert.equal(res.status, 200);
+        const html = await res.text();
+        assert.ok(html.includes('id="uncaught-table-wrap" style="max-height: 640px;"'));
+        assert.ok(html.includes('id="uncaught-filter"'));
+        assert.ok(html.includes('id="toggle-uncaught-size-btn"'));
+        assert.ok(html.includes('id="uncaught-count-badge"'));
+        assert.ok(html.includes('id="uncaught-paths-tbody"'));
     });
 });
