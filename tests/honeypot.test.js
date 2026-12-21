@@ -580,4 +580,34 @@ describe('cloudflare-edge-honeypot shared module', () => {
             assert.equal(classifyScannerPath(benign), null, `Expected benign path ${benign} not to trap`);
         }
     });
+
+    test('expanded dotfile and extension rules catch history, sqlite, rdb, ppk, alfa, and tilde backup probes', () => {
+        const strongProbes = [
+            '/.pry_history',
+            '/.postgresql_history',
+            '/.python_history',
+            '/.mysql_history',
+            '/.pnpmrc',
+            '/.esmtprc',
+            '/.secrets',
+            '/.putty/putty.ppk',
+            '/.elasticbeanstalk/config.yml',
+            '/.wp-env.json',
+            '/db.sqlite',
+            '/data/db.sqlite',
+            '/app.sqlite3',
+            '/dump.rdb',
+            '/redis-dump.rdb',
+            '/perl.alfa',
+            '/config.php~',
+            '/wp-config.php~'
+        ];
+        for (const p of strongProbes) {
+            assert.equal(classifyScannerPath(p), 'strong', `Expected strong trap for ${p}`);
+        }
+
+        for (const benign of ['/manifest.json', '/.well-known/openid-configuration']) {
+            assert.equal(classifyScannerPath(benign), null, `Expected benign path ${benign} not to trap`);
+        }
+    });
 });

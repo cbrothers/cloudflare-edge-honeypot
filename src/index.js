@@ -328,15 +328,15 @@ export const WEAK_SCANNER_SEGMENTS = [
 ];
 
 export const DOTFILE_SEGMENT_REGEX =
-    /(?:^|\/)\.(?:env(?:[0-9]|rc|s)?|git(?:modules|ignore|config|attributes|-credentials)?|svn|hg|bzr|aws|ssh|docker(?:cfg|ignore)?|vscode|idea|codex|claude|gemini|cursor|continue|anthropic|codeium|streamlit|dbeaver|llm|config|kube|azure|cargo|gem|m2|nuget|flowconfig|composer-auth|credentials|msmtprc|ftpconfig|bash_history|sh_history|zsh_history|psql_history|terraform(?:\.rc)?|circleci|github|gitlab-ci|drone|travis|npmrc|pypirc|netrc|s3cfg|boto|htpasswd|htaccess|pgpass|amplifyrc|firebaserc|vault-token|turbo|next|output|ds_store)(?:$|\.|\/|;|-|~|_)/i;
+    /(?:^|\/)\.(?:env(?:[0-9]|rc|s)?|git(?:modules|ignore|config|attributes|-credentials)?|svn|hg|bzr|aws|ssh|docker(?:cfg|ignore)?|vscode|idea|codex|claude|gemini|cursor|continue|anthropic|codeium|streamlit|dbeaver|llm|config|kube|azure|cargo|gem|m2|nuget|flowconfig|composer-auth|credentials|msmtprc|ftpconfig|bash_history|sh_history|zsh_history|psql_history|pry_history|postgresql_history|python_history|mysql_history|pnpmrc|esmtprc|secrets|putty|elasticbeanstalk|wp-env|terraform(?:\.rc)?|circleci|github|gitlab-ci|drone|travis|npmrc|pypirc|netrc|s3cfg|boto|htpasswd|htaccess|pgpass|amplifyrc|firebaserc|vault-token|turbo|next|output|ds_store)(?:$|\.|\/|;|-|~|_)/i;
 export const SCANNER_EXTENSIONS_REGEX =
-    /\.(?:php\d?|phtml|asp|aspx|axd|jsp|jspx|cgi|env|sql|cnf|key|pem|tfstate|tfvars|enc|bak|old|orig|swp|ini|conf|yml|yaml|properties)(?:$|\/|\.)/i;
+    /\.(?:php\d?|phtml|asp|aspx|axd|jsp|jspx|cgi|env|sql|sqlite3?|rdb|ppk|alfa|cnf|key|pem|tfstate|tfvars|enc|bak|old|orig|swp|ini|conf|yml|yaml|properties)(?:$|\/|\.|~)/i;
 
 /**
  * Strong signals: no static site serves these, so one request bans the client.
  */
 export const STRONG_SCANNER_EXTENSIONS_REGEX =
-    /\.(?:php\d?|phtml|asp|aspx|axd|jsp|jspx|cgi|env|sql|cnf|key|pem|tfstate|tfvars|enc|swp)(?:$|\/|\.)/i;
+    /\.(?:php\d?|phtml|asp|aspx|axd|jsp|jspx|cgi|env|sql|sqlite3?|rdb|ppk|alfa|cnf|key|pem|tfstate|tfvars|enc|swp)(?:$|\/|\.|~)/i;
 
 /**
  * Weak signals: suspicious, but plausible on a real site or in a mistyped link.
