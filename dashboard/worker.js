@@ -196,6 +196,7 @@ async function fetchZoneTrapTelemetry(token, days = 7, customRules = null, { byp
 
   const pathStats = new Map();
   const uncaughtStats = new Map();
+  const uncaughtByHostMap = new Map();
   const zoneTrapTotals = new Map();
   const globalStatusCounts = new Map();
   const domainMatrixMap = new Map();
@@ -354,11 +355,30 @@ async function fetchZoneTrapTelemetry(token, days = 7, customRules = null, { byp
             path: p,
             count: 0,
             status,
-            zones: new Set()
+            zones: new Set(),
+            hosts: new Set()
           };
           u.count += cnt;
+          if (u.status >= 500 && status < 500) {
+            u.status = status;
+          }
           u.zones.add(z.name);
+          u.hosts.add(host);
           uncaughtStats.set(p, u);
+
+          const hostPathKey = `${host}|${p}`;
+          const uh = uncaughtByHostMap.get(hostPathKey) || {
+            host,
+            zone: z.name,
+            path: p,
+            count: 0,
+            status
+          };
+          uh.count += cnt;
+          if (uh.status >= 500 && status < 500) {
+            uh.status = status;
+          }
+          uncaughtByHostMap.set(hostPathKey, uh);
         }
       }
 
@@ -394,9 +414,15 @@ async function fetchZoneTrapTelemetry(token, days = 7, customRules = null, { byp
       count: item.count,
       status: item.status,
       zoneCount: item.zones.size,
-      zones: [...item.zones].sort()
+      zones: [...item.zones].sort(),
+      hostCount: item.hosts.size,
+      hosts: [...item.hosts].sort()
     }))
     .sort((a, b) => b.count - a.count);
+
+  const sortedUncaughtByHost = [...uncaughtByHostMap.values()].sort(
+    (a, b) => b.count - a.count || a.host.localeCompare(b.host)
+  );
 
   const sortedZones = [...zoneTrapTotals.entries()]
     .map(([name, count]) => ({ name, count }))
@@ -460,7 +486,8 @@ async function fetchZoneTrapTelemetry(token, days = 7, customRules = null, { byp
     countries: sortedCountries.slice(0, 50),
     zones: sortedZones,
     paths: sortedPaths.slice(0, 150),
-    uncaughtPaths: sortedUncaught.slice(0, 40),
+    uncaughtPaths: sortedUncaught.slice(0, 100),
+    uncaughtByHost: sortedUncaughtByHost.slice(0, 250),
     allTrafficRows: sortedAllTraffic
   };
 
@@ -1114,14 +1141,23 @@ function renderDashboardHtml() {
     <section class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Uncaught 4xx/5xx Probe Candidates (Promote in 1 Click)</h2>
+          <h2 class="card-title">Uncaught Probe Candidates by FQDN (Promote in 1 Click)</h2>
           <div style="font-size:0.78rem;color:var(--muted);margin-top:0.15rem;">
-            4xx/5xx paths not yet matched by built-in or KV rules. Review zones before promoting.
+            Paths not yet matched by built-in or KV rules, grouped by exact FQDN. 5xx timeouts and /.well-known/* are hidden by default.
           </div>
         </div>
         <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
           <span id="uncaught-count-badge" style="font-size:0.78rem;color:var(--muted);"></span>
-          <input type="search" id="uncaught-filter" placeholder="Filter candidate paths or zones..." style="width:240px;padding:0.35rem 0.6rem;">
+          <select id="uncaught-host-filter" style="max-width:240px;">
+            <option value="all">All FQDNs</option>
+          </select>
+          <label style="display:inline-flex;align-items:center;gap:0.3rem;font-size:0.78rem;color:var(--muted);cursor:pointer;white-space:nowrap;">
+            <input type="checkbox" id="uncaught-show-5xx"> Show 5xx
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:0.3rem;font-size:0.78rem;color:var(--muted);cursor:pointer;white-space:nowrap;">
+            <input type="checkbox" id="uncaught-show-wellknown"> Show /.well-known
+          </label>
+          <input type="search" id="uncaught-filter" placeholder="Filter paths or FQDNs..." style="width:220px;padding:0.35rem 0.6rem;">
           <button id="toggle-uncaught-size-btn">Show All Rows</button>
         </div>
       </div>
@@ -1131,7 +1167,7 @@ function renderDashboardHtml() {
             <tr>
               <th style="text-align:right;">Hits</th>
               <th>Status</th>
-              <th>Zones</th>
+              <th>FQDN</th>
               <th>Candidate Path</th>
               <th style="text-align:right;">Add to KV Store</th>
             </tr>
@@ -1583,47 +1619,85 @@ function renderDashboardHtml() {
           .join('');
       }
 
-      // 4. Uncaught 4xx/5xx candidates
+      // 4. Uncaught probe candidates grouped by FQDN
       const uncaughtFilter = (document.getElementById('uncaught-filter')?.value || '').trim().toLowerCase();
-      const allUncaught = tel.uncaughtPaths || [];
-      const filteredUncaught = allUncaught.filter((p) => {
+      const show5xx = Boolean(document.getElementById('uncaught-show-5xx')?.checked);
+      const showWellKnown = Boolean(document.getElementById('uncaught-show-wellknown')?.checked);
+      const hostSelect = document.getElementById('uncaught-host-filter');
+      const allUncaught = Array.isArray(tel.uncaughtByHost)
+        ? tel.uncaughtByHost
+        : (tel.uncaughtPaths || []).map((p) => ({
+            host: (p.hosts && p.hosts[0]) || (p.zones && p.zones[0]) || '',
+            zone: (p.zones && p.zones[0]) || '',
+            path: p.path,
+            count: p.count,
+            status: p.status
+          }));
+
+      const visiblePool = allUncaught.filter((p) => {
+        const status = Number(p.status) || 404;
         const pathLower = (p.path || '').toLowerCase();
-        const zonesLower = (p.zones || []).join(' ').toLowerCase();
-        if (filter && !pathLower.includes(filter) && !zonesLower.includes(filter)) {
+        if (!show5xx && status >= 500) return false;
+        if (!showWellKnown && pathLower.startsWith('/.well-known/')) return false;
+        return true;
+      });
+      const hiddenNoiseCount = allUncaught.length - visiblePool.length;
+
+      if (hostSelect) {
+        const prevHost = hostSelect.value || 'all';
+        const hostCounts = new Map();
+        for (const p of visiblePool) {
+          const h = p.host || p.zone || 'unknown';
+          hostCounts.set(h, (hostCounts.get(h) || 0) + 1);
+        }
+        const sortedHosts = [...hostCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+        hostSelect.innerHTML =
+          \`<option value="all">All FQDNs (\${sortedHosts.length})</option>\` +
+          sortedHosts
+            .map(([h, cnt]) => \`<option value="\${escapeHtml(h)}">\${escapeHtml(h)} (\${cnt})</option>\`)
+            .join('');
+        hostSelect.value = hostCounts.has(prevHost) ? prevHost : 'all';
+      }
+
+      const selectedHost = hostSelect ? hostSelect.value : 'all';
+      const filteredUncaught = visiblePool.filter((p) => {
+        const hostVal = p.host || p.zone || '';
+        const hostLower = hostVal.toLowerCase();
+        const pathLower = (p.path || '').toLowerCase();
+        if (selectedHost && selectedHost !== 'all' && hostVal !== selectedHost) {
           return false;
         }
-        if (uncaughtFilter && !pathLower.includes(uncaughtFilter) && !zonesLower.includes(uncaughtFilter)) {
+        if (filter && !pathLower.includes(filter) && !hostLower.includes(filter)) {
+          return false;
+        }
+        if (uncaughtFilter && !pathLower.includes(uncaughtFilter) && !hostLower.includes(uncaughtFilter)) {
           return false;
         }
         return true;
       });
+
       const uncaughtBadge = document.getElementById('uncaught-count-badge');
       if (uncaughtBadge) {
-        uncaughtBadge.textContent = \`Showing \${filteredUncaught.length} of \${allUncaught.length} candidates\`;
+        const hiddenNote = hiddenNoiseCount > 0 ? \` (hiding \${hiddenNoiseCount} 5xx / .well-known)\` : '';
+        uncaughtBadge.textContent = \`Showing \${filteredUncaught.length} of \${visiblePool.length} candidates\${hiddenNote}\`;
       }
       const uncaughtTbody = document.getElementById('uncaught-paths-tbody');
       if (filteredUncaught.length === 0) {
-        uncaughtTbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">No uncaught 4xx/5xx probe candidates.</td></tr>';
+        uncaughtTbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">No matching uncaught probe candidates.</td></tr>';
       } else {
         uncaughtTbody.innerHTML = filteredUncaught
           .map(
-            (p) => {
-              const zoneList = (p.zones || []).join(', ');
-              return \`<tr>
+            (p) => \`<tr>
               <td class="num" style="font-weight:700;">\${p.count.toLocaleString()}x</td>
               <td><span class="pill \${statusPillClass(p.status || 404)}">\${p.status || 404}</span></td>
-              <td title="\${escapeHtml(zoneList)}">
-                <span class="num" style="font-weight:600;">\${p.zoneCount}</span>
-                \${zoneList ? \`<span style="color:var(--muted);font-size:0.78rem;margin-left:0.35rem;">(\${escapeHtml(zoneList)})</span>\` : ''}
-              </td>
+              <td class="mono" style="color:var(--accent);font-weight:600;white-space:nowrap;">\${escapeHtml(p.host || p.zone || '')}</td>
               <td class="mono" style="font-size:0.85rem;">\${escapeHtml(p.path)}</td>
               <td style="text-align:right;white-space:nowrap;">
                 <button class="tiny danger" data-promote-strong="\${escapeHtml(p.path)}">+Strong</button>
                 <button class="tiny" data-promote-weak="\${escapeHtml(p.path)}">+Weak</button>
                 <button class="tiny" data-promote-allow="\${escapeHtml(p.path)}">Allow</button>
               </td>
-            </tr>\`;
-            }
+            </tr>\`
           )
           .join('');
       }
@@ -1776,6 +1850,9 @@ function renderDashboardHtml() {
     document.getElementById('days-select').addEventListener('change', () => loadStats(false));
     document.getElementById('path-filter').addEventListener('input', renderAll);
     document.getElementById('uncaught-filter').addEventListener('input', renderAll);
+    document.getElementById('uncaught-host-filter').addEventListener('change', renderAll);
+    document.getElementById('uncaught-show-5xx').addEventListener('change', renderAll);
+    document.getElementById('uncaught-show-wellknown').addEventListener('change', renderAll);
     let uncaughtExpanded = false;
     document.getElementById('toggle-uncaught-size-btn').addEventListener('click', () => {
       uncaughtExpanded = !uncaughtExpanded;
@@ -2318,10 +2395,14 @@ export function filterNewThreatCandidates(
   const candidates = [];
   for (const item of Array.isArray(uncaughtPaths) ? uncaughtPaths : []) {
     if (!item || typeof item.path !== 'string') continue;
+    const status = Number(item.status) || 404;
+    if (status >= 500) continue;
     if (isBenignAlertPath(item.path)) continue;
     const key = item.path.trim().toLowerCase();
     const count = Number(item.count) || 0;
     const zoneCount = Number(item.zoneCount) || (Array.isArray(item.zones) ? item.zones.length : 0);
+    const hosts = Array.isArray(item.hosts) ? item.hosts : [];
+    const hostCount = Number(item.hostCount) || hosts.length;
     if (count < minHits && zoneCount < minZones) continue;
     if (prunedSeen[key]) continue;
 
@@ -2329,9 +2410,11 @@ export function filterNewThreatCandidates(
       path: item.path,
       normalizedPath: key,
       count,
-      status: Number(item.status) || 404,
+      status,
       zoneCount,
       zones: Array.isArray(item.zones) ? item.zones : [],
+      hostCount,
+      hosts,
       suggestedTier: suggestRuleTier(item.path)
     });
   }
@@ -2371,9 +2454,11 @@ export function buildThreatAlertEmail({
   } else {
     lines.push('New Unmatched 4xx Probe Candidates (not yet in builtin or KV custom rules):');
     for (const t of newThreats.slice(0, 40)) {
-      const zoneList = (t.zones || []).slice(0, 4).join(', ');
+      const targetHosts = Array.isArray(t.hosts) && t.hosts.length > 0 ? t.hosts : (t.zones || []);
+      const targetCount = targetHosts.length || t.hostCount || t.zoneCount || 0;
+      const hostList = targetHosts.slice(0, 4).join(', ');
       lines.push(
-        `- ${t.path} | hits: ${t.count} | zones: ${t.zoneCount}${zoneList ? ` (${zoneList})` : ''} | HTTP ${t.status} | suggested: ${t.suggestedTier}`
+        `- ${t.path} | hits: ${t.count} | hosts: ${targetCount}${hostList ? ` (${hostList})` : ''} | HTTP ${t.status} | suggested: ${t.suggestedTier}`
       );
     }
   }
@@ -2388,11 +2473,13 @@ export function buildThreatAlertEmail({
         t.suggestedTier === 'strong'
           ? '<span style="background:#7f1d1d;color:#fecaca;padding:2px 6px;border-radius:4px;font-size:12px;">Strong (24h Ban)</span>'
           : '<span style="background:#78350f;color:#fde68a;padding:2px 6px;border-radius:4px;font-size:12px;">Weak (Block)</span>';
-      const zonesText = (t.zones || []).slice(0, 4).join(', ');
+      const targetHosts = Array.isArray(t.hosts) && t.hosts.length > 0 ? t.hosts : (t.zones || []);
+      const targetCount = targetHosts.length || t.hostCount || t.zoneCount || 0;
+      const hostsText = targetHosts.slice(0, 4).join(', ');
       return `<tr>
         <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-family:Consolas,monospace;font-size:13px;">${escapeAlertHtml(t.path)}</td>
         <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;">${t.count}</td>
-        <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#475569;">${t.zoneCount}${zonesText ? ` (${escapeAlertHtml(zonesText)})` : ''}</td>
+        <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#475569;">${targetCount}${hostsText ? ` (${escapeAlertHtml(hostsText)})` : ''}</td>
         <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:center;">${t.status}</td>
         <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${tierBadge}</td>
       </tr>`;
@@ -2418,7 +2505,7 @@ export function buildThreatAlertEmail({
               <tr style="background:#f1f5f9;text-align:left;font-size:12px;color:#334155;">
                 <th style="padding:8px;border-bottom:2px solid #cbd5e1;">Path</th>
                 <th style="padding:8px;border-bottom:2px solid #cbd5e1;text-align:right;">Hits</th>
-                <th style="padding:8px;border-bottom:2px solid #cbd5e1;">Zones</th>
+                <th style="padding:8px;border-bottom:2px solid #cbd5e1;">Target FQDNs</th>
                 <th style="padding:8px;border-bottom:2px solid #cbd5e1;text-align:center;">HTTP</th>
                 <th style="padding:8px;border-bottom:2px solid #cbd5e1;">Suggested Rule</th>
               </tr>

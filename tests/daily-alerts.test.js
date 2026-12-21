@@ -79,10 +79,11 @@ describe('Daily Threat Alert Cron Engine (cf-hp-stats)', () => {
         const uncaught = [
             { path: '/contact', count: 80, status: 404, zoneCount: 5, zones: ['a.com', 'b.com'] },
             { path: '/one-hit-typo', count: 1, status: 404, zoneCount: 1, zones: ['a.com'] },
+            { path: '/api/v3/queue/details', count: 18, status: 504, zoneCount: 1, zones: ['emerald-glen.com'], hosts: ['sonarr.emerald-glen.com'] },
             { path: '/already-alerted-yesterday', count: 25, status: 404, zoneCount: 4, zones: ['a.com'] },
-            { path: '/expired-eight-days-ago', count: 5, status: 404, zoneCount: 1, zones: ['a.com'] },
-            { path: '/new-cve-probe.json', count: 4, status: 404, zoneCount: 1, zones: ['a.com'] },
-            { path: '/multi-zone-probe', count: 2, status: 404, zoneCount: 2, zones: ['a.com', 'b.com'] }
+            { path: '/expired-eight-days-ago', count: 5, status: 404, zoneCount: 1, zones: ['a.com'], hosts: ['www.a.com'] },
+            { path: '/new-cve-probe.json', count: 4, status: 404, zoneCount: 1, zones: ['a.com'], hosts: ['www.a.com'] },
+            { path: '/multi-zone-probe', count: 2, status: 404, zoneCount: 2, zones: ['a.com', 'b.com'], hosts: ['www.a.com', 'b.com'] }
         ];
 
         const { candidates, nextSeen } = filterNewThreatCandidates(uncaught, seenMap, {
@@ -96,6 +97,7 @@ describe('Daily Threat Alert Cron Engine (cf-hp-stats)', () => {
             candidates.map((c) => c.path),
             ['/expired-eight-days-ago', '/new-cve-probe.json', '/multi-zone-probe']
         );
+        assert.deepEqual(candidates[2].hosts, ['www.a.com', 'b.com']);
         assert.equal(nextSeen['/new-cve-probe.json'], now);
         assert.equal(nextSeen['/already-alerted-yesterday'], seenMap['/already-alerted-yesterday']);
     });
@@ -181,7 +183,7 @@ describe('Daily Threat Alert Cron Engine (cf-hp-stats)', () => {
         assert.equal(sentEmails.length, 1);
     });
 
-    test('buildThreatAlertEmail escapes HTML in probe paths safely', () => {
+    test('buildThreatAlertEmail escapes HTML in probe paths safely and displays Target FQDNs', () => {
         const msg = buildThreatAlertEmail({
             newThreats: [
                 {
@@ -189,7 +191,8 @@ describe('Daily Threat Alert Cron Engine (cf-hp-stats)', () => {
                     count: 9,
                     status: 404,
                     zoneCount: 2,
-                    zones: ['a.com', 'b.com'],
+                    zones: ['emerald-glen.com', 'brothersblues.com'],
+                    hosts: ['www.emerald-glen.com', 'brothersblues.com'],
                     suggestedTier: 'weak'
                 }
             ],
@@ -198,14 +201,21 @@ describe('Daily Threat Alert Cron Engine (cf-hp-stats)', () => {
         });
         assert.equal(msg.html.includes('<script>'), false);
         assert.ok(msg.html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+        assert.ok(msg.text.includes('www.emerald-glen.com'));
+        assert.ok(msg.html.includes('Target FQDNs'));
+        assert.ok(msg.html.includes('www.emerald-glen.com'));
     });
 
-    test('dashboard root renders full-width Uncaught Probe Candidates section with filter and expand toggle', async () => {
+    test('dashboard root renders full-width Uncaught Probe Candidates section grouped by FQDN', async () => {
         const res = await dashboardWorker.fetch(new Request('https://cf-hp-stats.emerald-glen.com/'), {});
         assert.equal(res.status, 200);
         const html = await res.text();
         assert.ok(html.includes('id="uncaught-table-wrap" style="max-height: 640px;"'));
         assert.ok(html.includes('id="uncaught-filter"'));
+        assert.ok(html.includes('id="uncaught-host-filter"'));
+        assert.ok(html.includes('id="uncaught-show-5xx"'));
+        assert.ok(html.includes('id="uncaught-show-wellknown"'));
+        assert.ok(html.includes('<th>FQDN</th>'));
         assert.ok(html.includes('id="toggle-uncaught-size-btn"'));
         assert.ok(html.includes('id="uncaught-count-badge"'));
         assert.ok(html.includes('id="uncaught-paths-tbody"'));
